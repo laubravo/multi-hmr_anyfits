@@ -14,7 +14,7 @@ from multi_hmr_anny.hph import HPH
 from multi_hmr_anny.pos_embed import get_2d_sincos_pos_embed
 from multi_hmr_anny.encoder import Encoder
 
-from utils import rotation_to_homogeneous
+from utils import rotation_to_homogeneous, match_indices
 
 class Multi_HMR(nn.Module):
     """ A ViT backbone followed by a "HPH" head (stack of cross attention layers with queries corresponding to detected humans.) """
@@ -95,11 +95,12 @@ class Multi_HMR(nn.Module):
         self.register_buffer('init_body_pose', init_body_pose)
         
 
-    def forward(self, x, K=None, 
-                idx=None, 
-                is_training=False, 
+    def forward(self, x, K=None,
+                idx=None,
+                is_training=False,
                 det_thresh=0.3, nms_kernel_size=3,
-                conf_thresh=None, dist_thresh_nms = None,
+                distance_thresh=10.0,
+                conf_thresh=None, dist_thresh_nms=None,
                 *args, **kwargs,
                 ):
         persons = []
@@ -118,10 +119,14 @@ class Multi_HMR(nn.Module):
                 pad = (nms_kernel_size - 1) // 2 if nms_kernel_size not in [2, 4] else nms_kernel_size // 2
                 scores_max = nn.functional.max_pool2d(z['scores'].unsqueeze(1), (nms_kernel_size, nms_kernel_size), stride=1, padding=pad)[:,0]
                 z['scores'] = z['scores'] * (scores_max == z['scores']).float()
-                # print(z['scores'].reshape(-1).sort().values[-5:])
-            idx = torch.where(z['scores'] >= det_thresh) if idx is None else idx # take ground-truth idx if given
+            predicted_idx = torch.where(z['scores'] >= det_thresh)
+            if idx is None:
+                idx = predicted_idx
+            else:
+                # Snap bbox-derived indices to nearest predicted patches; fall back to bbox index if no match
+                idx = match_indices(predicted_idx, idx, distance_threshold=distance_thresh)
             if len(idx[0]) == 0:
-                return {}, []
+                return []
 
         # Token for decoder
         dec_pos_emb = unpatch(self.dec_pos_emb.unsqueeze(0), patch_size=1, c=self.decoder.dim, img_size=int(np.sqrt(self.dec_pos_emb.shape[0]))).permute(0,2,3,1) # [1,sqrt(np),sqrt(np),d] - positional embedding
@@ -234,13 +239,4 @@ class Multi_HMR(nn.Module):
 
                 persons.append(person)
 
-            # Re-order persons so that the closest to the camera is first (smallest z in 'transl')
-            persons = sorted(persons, key=lambda p: p['transl'][2].item())
-
-            glob_output = {
-                'K': K,
-                'K_regressed' : K_regressed,
-            }
-
-            # return glob_output, persons
             return persons

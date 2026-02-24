@@ -34,3 +34,5 @@ from .constants import (
 )
 
 from .training import AverageMeter, compute_prf1, match_2d_greedy
+
+from .matching import match_indices
